@@ -39,6 +39,7 @@ class AbiTests(unittest.TestCase):
                     self.assertIn('PerlinSubscriptionsHi() { return Native.Subscriptions(1); }',cs)
                     self.assertIn('PerlinSubscriptionsLo() { return Native.Subscriptions(0); }',cs)
                     self.assertIn(f'input: u{bits}',wit)
+                    self.assertIn('#nullable enable',cs)
                     glue=work/'abi.c';glue.write_text(adapter(mapping))
                     src=[ROOT/'native'/name for name in ('api.c','events.c','runtime.c','interop.c')]+[glue,FIX/'callbacks.c']
                     raw=work/'bridge.wasm'

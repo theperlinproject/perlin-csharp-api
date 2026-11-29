@@ -15,6 +15,7 @@ def s(text):
 def smoke(path,reference,bits):
     verify(path,reference,bits); mapping=contract(reference,bits)
     config=wasmtime.Config(); config.wasm_memory64=True
+    if hasattr(type(config),'wasm_exceptions'): config.wasm_exceptions=True
     engine=wasmtime.Engine(config); store=wasmtime.Store(engine)
     module=wasmtime.Module.from_file(engine,str(path)); linker=wasmtime.Linker(engine)
     calls=[]

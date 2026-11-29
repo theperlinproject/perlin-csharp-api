@@ -11,6 +11,8 @@ import subprocess
 import sys
 import xml.etree.ElementTree as ET
 from managed import generate
+from core_output import publish_core
+from terminal import localize
 from normalize import normalize
 from wasm import contract, inspect, verify, WasmError
 
@@ -64,7 +66,7 @@ def build(args):
     fixture=(sdk/'TEST_FIXTURE_ONLY').exists()
     if fixture and not args.test_fixture: raise ValueError('test fixtures cannot be used to build production plugins')
     work=out/'_build';work.mkdir(parents=True,exist_ok=True)
-    for stale in (out/(args.name+'.wasm'),out/(args.name+'.json'),work/'abi-report.json'):
+    for stale in (out/(args.name+'.wasm'),out/(args.name+'.json'),work/'abi-report.json',work/'raw-core.wasm',work/'raw-abi.json',work/'dotnet.log'):
         stale.unlink(missing_ok=True)
     reference=args.reference.resolve() if args.reference else work/f'upstream-reference-wasm{args.bits}.wasm'
     if not args.reference:probe(sdk,args.bits,args.emxx,reference)
@@ -73,24 +75,18 @@ def build(args):
     if not plugin_type: raise ValueError('set <PerlinPluginType>Namespace.Plugin</PerlinPluginType> in the project or --plugin-type')
     generate(work,mapping,sigs,args.bits,plugin_type)
     compile_native(sdk,work,args.bits,args.cc,args.ar,args.host_symbol,args.clang)
-    published=work/'publish';shutil.rmtree(published,ignore_errors=True)
-    # Real C# compilation; no source-to-source compilation of plugin logic.
-    run([args.dotnet,'publish',project,'-c','Release','-o',published,
-         f'-p:NetWasmTarget=wasm{args.bits}',f'-p:PerlinGeneratedDir={work}',
-         '-p:NetWasmMissingApiAsError=true','-p:NetWasmCompiledUnits=false'])
-    # Inspect only freshly produced modules. Never accept a component or a
-    # module with additional runtime/JS/WASI imports.
-    errors=[];valid=[]
-    for index,raw in enumerate(sorted(published.rglob('*.wasm'))):
-        candidate=work/(f'checked-{index}.wasm')
-        try:
-            normalize(raw,candidate,reference,mapping,args.bits)
-            report=verify(candidate,reference,args.bits)
-        except (WasmError,ValueError,IndexError) as e:
-            errors.append(f'{raw.relative_to(published)}: {e}');continue
-        valid.append((raw,candidate,report))
-    if len(valid)!=1: raise ValueError('expected exactly one Perlin-compatible core module; found '+str(len(valid))+'\n'+'\n'.join(errors))
-    raw,candidate,report=valid[0]
+    # Roslyn and NetWasm AOT must finish successfully. The SDK's optional
+    # component/host packaging is not the Perlin plugin format; handle only
+    # the two known post-emission errors, then package the emitted core.
+    raw,packaging=publish_core(args.dotnet,project,work,args.bits,ROOT)
+    raw_copy=work/'raw-core.wasm'
+    shutil.copyfile(raw,raw_copy)
+    (work/'raw-abi.json').write_text(json.dumps(inspect(raw_copy),indent=2)+'\n',encoding='utf-8')
+    localized=work/'localized-core.wasm'
+    terminal_method=localize(raw_copy,localized,args.bits,args.wasm_merge)
+    candidate=work/'checked-core.wasm'
+    normalize(localized,candidate,reference,mapping,args.bits)
+    report=verify(candidate,reference,args.bits)
     manifest=(args.manifest or project.with_name('plugin.json')).resolve()
     value=json.loads(manifest.read_text(encoding='utf-8'))
     if not isinstance(value,dict):raise ValueError('manifest must be a JSON object')
@@ -99,7 +95,9 @@ def build(args):
                    'reference_sha256':hashlib.sha256(reference.read_bytes()).hexdigest(),
                    'raw_wasm_sha256':hashlib.sha256(raw.read_bytes()).hexdigest(),
                    'plugin_sha256':hashlib.sha256(candidate.read_bytes()).hexdigest(),
-                   'plugin_type':plugin_type})
+                   'plugin_type':plugin_type,
+                   'recovered_packaging_diagnostics':packaging,
+                   'terminal_exception_policy':terminal_method})
     try:
         report['upstream_git_commit']=subprocess.check_output(['git','-C',str(sdk),'rev-parse','HEAD'],text=True,stderr=subprocess.DEVNULL).strip()
     except (OSError,subprocess.CalledProcessError):
@@ -117,6 +115,7 @@ def main():
     p.add_argument('--cc',default=os.environ.get('PERLIN_CC','emcc'));p.add_argument('--ar',default=os.environ.get('PERLIN_AR','emar'))
     p.add_argument('--clang',help='optional freestanding Clang driver instead of emcc');p.add_argument('--emxx',default=os.environ.get('PERLIN_EMXX','em++'))
     p.add_argument('--dotnet',default=os.environ.get('DOTNET','dotnet'));p.add_argument('--host-symbol',default='perlin_call',help='upstream C SDK host linker symbol if different from perlin_call')
+    p.add_argument('--wasm-merge',default=os.environ.get('PERLIN_WASM_MERGE'),help='Binaryen wasm-merge executable for non-index-preserving diagnostic linking');
     p.add_argument('--plugin-type');p.add_argument('--output',type=Path);p.add_argument('--name');p.add_argument('--manifest',type=Path)
     p.add_argument('--test-fixture',action='store_true',help=argparse.SUPPRESS)
     args=p.parse_args()

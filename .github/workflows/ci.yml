@@ -22,6 +22,8 @@ jobs:
       - uses: mymindstorm/setup-emsdk@v14
         with:
           version: latest
+      - name: Prepare Binaryen merger for both import-order regression cases
+        run: bash tools/ensure-wasm-merge.sh
       - run: python -m pip install wasmtime
       - run: PERLIN_CLANG="$(em-config LLVM_ROOT)/clang" python -m unittest discover -s tests -p 'test_*.py' -v
       - run: dotnet build src/Perlin.Api/Perlin.Api.csproj -c Release
@@ -49,6 +51,8 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
+      - name: Prepare Binaryen merger
+        run: bash tools/ensure-wasm-merge.sh
       - name: Build core WebAssembly against the actual upstream SDK
         shell: bash
         run: |
@@ -66,3 +70,18 @@ jobs:
             build/wasm${{ matrix.bits }}/hello/hello.wasm
             build/wasm${{ matrix.bits }}/hello/hello.json
             build/wasm${{ matrix.bits }}/hello/_build/abi-report.json
+      - name: Preserve compiler and ABI diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diagnostics-wasm${{ matrix.bits }}
+          if-no-files-found: warn
+          path: |
+            build/wasm${{ matrix.bits }}/hello/_build/dotnet.log
+            build/wasm${{ matrix.bits }}/hello/_build/raw-core.wasm
+            build/wasm${{ matrix.bits }}/hello/_build/raw-abi.json
+            build/wasm${{ matrix.bits }}/hello/_build/localized-core.wasm
+            build/wasm${{ matrix.bits }}/hello/_build/checked-core.wasm
+            build/wasm${{ matrix.bits }}/hello/_build/abi-report.json
+            build/wasm${{ matrix.bits }}/hello/_build/upstream-reference-wasm${{ matrix.bits }}.wasm
+            build/wasm${{ matrix.bits }}/hello/_build/dotnet-artifacts/**/Hello.core.wasm

@@ -47,6 +47,7 @@ def generate(directory, mapping, signatures, bits, plugin_type):
     directory=Path(directory); (directory/'wit').mkdir(parents=True,exist_ok=True)
     (directory/'wit/guest.wit').write_text('\n'.join(wit),encoding='utf-8')
     template=r'''// Generated from upstream C++ ABI probe; contains no plugin implementation.
+#nullable enable
 using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;

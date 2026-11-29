@@ -16,7 +16,7 @@ Derive a class from `Perlin.PluginBase`, identify it via `PerlinPluginType` in t
 | `OnKey` | `string id, bool down` |
 | `OnCommand` | `string name, string args, ulong player` |
 
-The `Events` flags are local to this SDK: `None`, `Tick`, `Frame`, `ChatReceived`, `Key`, `Command`. The C bridge translates them to current upstream event IDs and the corresponding low/high bit words. Unsubscribed events are ignored. Event strings are copied to managed UTF-8-decoded strings; pointers do not escape their callback. Exceptions thrown by the managed callbacks are caught and reported if logging is available.
+The `Events` flags are local to this SDK: `None`, `Tick`, `Frame`, `ChatReceived`, `Key`, `Command`. The C bridge translates them to current upstream event IDs and the corresponding low/high bit words. Unsubscribed events are ignored. Event strings are copied to managed UTF-8-decoded strings; pointers do not escape their callback. Exceptions thrown by the managed callbacks are caught and reported if logging is available. A terminal exception escaping those boundaries traps inside the guest instead of requiring NetWasm-specific diagnostic host imports.
 
 ## Host operations
 

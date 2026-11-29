@@ -18,7 +18,7 @@
     <NativeLibrary Include="$(PerlinGeneratedDir)/libperlin_native.a" NetWasmLibraryName="perlin_native" WasmTarget="$(NetWasmTarget)" />
   </ItemGroup>
   <Target Name="RequirePerlinAbi" BeforeTargets="PrepareForBuild" Condition="'$(DesignTimeBuild)' != 'true'">
-    <Error Condition="'$(PerlinGeneratedDir)' == '' Or !Exists('$(PerlinGeneratedDir)/Guest.g.cs')" Text="Run python tools/build.py path/to/Plugin.csproj first. It prepares the upstream ABI and invokes dotnet publish." />
+    <Error Condition="'$(PerlinGeneratedDir)' == '' Or !Exists('$(PerlinGeneratedDir)/Guest.g.cs')" Text="Run python tools/build.py path/to/Plugin.csproj first. It prepares the upstream ABI, invokes real C# AOT compilation and packages the Perlin core module." />
     <Error Condition="'$(NetWasmTarget)' != 'wasm32' And '$(NetWasmTarget)' != 'wasm64'" Text="Perlin supports wasm32 and wasm64 only." />
   </Target>
 </Project>

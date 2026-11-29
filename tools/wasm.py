@@ -123,6 +123,7 @@ def adapter(mapping):
 def verify(path,reference,bits):
     info=inspect(path); ref=inspect(reference); mapping=contract(reference,bits); p=I64 if bits==64 else I32
     require(len(info['memories'])==1 and info['memories'][0]['bits']==bits,'output memory width mismatch')
+    require(not info['memories'][0]['shared'],'Perlin plugins require nonshared linear memory')
     require(info['exports'].get('memory',(None,))[0]==2,'no exported linear memory')
     require(not info['start'] and '_start' not in info['exports'],'expected a reactor, not a command')
     require(info['functions'].get('_initialize')==((),()),'missing reactor initializer')
