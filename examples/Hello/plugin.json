@@ -1,0 +1,7 @@
+{
+  "name": "C# Hello",
+  "description": "Example Perlin plugin compiled from C# to core WebAssembly.",
+  "version": "0.1.0",
+  "author": "The Perlin Project",
+  "permissions": []
+}

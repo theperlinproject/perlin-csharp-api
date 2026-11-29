@@ -1,0 +1,8 @@
+.deps/
+build/
+**/bin/
+**/obj/
+**/__pycache__/
+*.pyc
+.vs/
+.idea/
