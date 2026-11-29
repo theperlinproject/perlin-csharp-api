@@ -1,12 +1,16 @@
-<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="NetWasm.Sdk">
   <PropertyGroup>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFramework>net10.0-netwasm</TargetFramework>
+    <OutputType>CoreModule</OutputType>
     <Nullable>enable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
-    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <IsPackable>false</IsPackable>
+    <PerlinPluginType>Hello.Plugin</PerlinPluginType>
+    <NetWasmTarget Condition="'$(NetWasmTarget)' == ''">wasm64</NetWasmTarget>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/Perlin.Api/Perlin.Api.csproj" />
   </ItemGroup>
+  <Import Project="../../build-support/Perlin.Plugin.targets" />
 </Project>

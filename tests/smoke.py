@@ -40,8 +40,12 @@ def smoke(path,reference,bits):
     if 'perlin_subscriptions_word' in mapping:
         assert exp['perlin_subscriptions_word'](store,100)==0
     mask=sum(1<<i for i in (1,2,3,5,9,10))
-    subs=exp['perlin_subscriptions'](store) if 'perlin_subscriptions' in mapping else exp['perlin_subscriptions_word'](store,0)
+    subs=(exp['perlin_subscriptions'](store) if 'perlin_subscriptions' in mapping else exp['perlin_subscriptions_lo'](store) if 'perlin_subscriptions_lo' in mapping else exp['perlin_subscriptions_word'](store,0))
     assert subs & mask == mask
+    if 'perlin_subscriptions_lo' in mapping:
+        assert exp['perlin_subscriptions_lo'](store) == subs
+    if 'perlin_subscriptions_hi' in mapping:
+        assert exp['perlin_subscriptions_hi'](store) == (exp['perlin_subscriptions_word'](store, 1) if 'perlin_subscriptions_word' in mapping else 0)
     for n,v in mapping.items():
         if v in ('enable','enable_status'): exp[n](store)
     event(1);event(1)

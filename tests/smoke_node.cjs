@@ -19,6 +19,8 @@ const event = (id,data=Buffer.alloc(0)) => {
 };
 assert.equal(exp.perlin_subscriptions() & ((1<<1)|(1<<2)|(1<<3)|(1<<5)|(1<<9)|(1<<10)), (1<<1)|(1<<2)|(1<<3)|(1<<5)|(1<<9)|(1<<10));
 assert.equal(exp.perlin_subscriptions_word(100),0);
+if (exp.perlin_subscriptions_lo) assert.equal(exp.perlin_subscriptions_lo(), exp.perlin_subscriptions());
+if (exp.perlin_subscriptions_hi) assert.equal(exp.perlin_subscriptions_hi(), exp.perlin_subscriptions_word(1));
 event(1); event(1);
 assert.deepEqual(calls.map(c=>c[0]),[1,0x703,0x602]);
 assert.equal(calls[0][1].subarray(8).toString(),'Hello from C#!');

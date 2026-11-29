@@ -1,21 +1,24 @@
 #!/usr/bin/env python3
-"""Compile a Perlin C# source file to a core wasm64 (default) or wasm32 reactor."""
+"""Prepare the C SDK ABI, then compile real C# via dotnet/Roslyn/NetWasm AOT."""
 import argparse
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
-from compiler import compile_source, CompileError
-from wasm import adapter, contract, verify, WasmError
+import xml.etree.ElementTree as ET
+from managed import generate
+from normalize import normalize
+from wasm import contract, inspect, verify, WasmError
 
 ROOT=Path(__file__).resolve().parents[1]
 
 def run(args):
-    print('+', ' '.join(str(a) for a in args), flush=True)
-    subprocess.run([str(a) for a in args],check=True)
+    print('+',' '.join(str(x) for x in args),flush=True)
+    subprocess.run([str(x) for x in args],check=True,cwd=ROOT)
 
 def sdk_path(path):
     path=Path(path).resolve()
@@ -25,73 +28,103 @@ def sdk_path(path):
     return path
 
 def probe(sdk,bits,emxx,output):
-    # Compile an actual plugin with the upstream C++ SDK only as an ABI oracle.
-    # The final module is compiled exclusively from C and links no C++ code.
     source=output.with_suffix('.cpp')
     source.write_text('#include <perlin/perlin.hpp>\n'
                       'class Probe : public perlin::Plugin { public:\n'
                       'void onEnable(perlin::Context&) override { (void)perlin::act::message("ABI probe"); }\n'
                       '};\nPERLIN_REGISTER(Probe)\n',encoding='utf-8')
-    run([emxx, '-std=c++23','-O2','-fno-exceptions','-fno-rtti',f'-sMEMORY64={1 if bits==64 else 0}',
+    run([emxx,'-std=c++23','-O2','-fno-exceptions','-fno-rtti',f'-m{bits}',
          '-sSTANDALONE_WASM=1','--no-entry','-I',sdk,source,'-o',output])
     contract(output,bits)
 
+def compile_native(sdk,work,bits,cc,ar,host_symbol,clang=None):
+    if not re.fullmatch(r'[A-Za-z_]\w*',host_symbol,re.ASCII): raise ValueError('invalid host linker symbol')
+    # emcc supplies the pinned SDK sysroot; explicit clang is also supported
+    # for freestanding SDKs/fixture testing. Both use a real target width.
+    driver=[clang,f'--target=wasm{bits}-unknown-unknown'] if clang else [cc,f'-m{bits}']
+    objects=[]
+    for filename in ('api.c','runtime.c','interop.c','events.c','host.c'):
+        obj=work/(filename+'.o');objects.append(obj)
+        run(driver+['-std=c11','-O2','-ffreestanding','-fno-builtin','-ffunction-sections','-fdata-sections',
+                    '-Werror=implicit-function-declaration','-Werror=incompatible-pointer-types','-Werror=return-type',
+                    f'-DPERLIN_CS_HOST_SYMBOL={host_symbol}','-I',sdk,'-I',ROOT/'native','-c',ROOT/'native'/filename,'-o',obj])
+    archive=work/'libperlin_native.a';archive.unlink(missing_ok=True)
+    run([ar,'rcs',archive,*objects]);return archive
+
+def project_for(source):
+    source=source.resolve()
+    if source.suffix=='.csproj' and source.is_file(): return source
+    if source.suffix=='.cs' and source.is_file():
+        projects=list(source.parent.glob('*.csproj'))
+        if len(projects)==1:return projects[0]
+    raise ValueError('specify the plugin .csproj (or a .cs file beside exactly one .csproj)')
+
 def build(args):
-    sdk=sdk_path(args.api); source=args.source.resolve(); out=args.output.resolve()
+    sdk=sdk_path(args.api); project=project_for(args.source); out=args.output.resolve()
     fixture=(sdk/'TEST_FIXTURE_ONLY').exists()
-    if fixture and not args.test_fixture:
-        raise ValueError('test fixture is not the upstream SDK; provide a real perlin-api checkout')
-    out.mkdir(parents=True,exist_ok=True)
-    # Keep intermediate files separate from the two files a plugin author installs.
-    work=out/'_build'; work.mkdir(exist_ok=True)
-    generated=work/'plugin.c'; generated.write_text(compile_source(source.read_text(encoding='utf-8-sig')),encoding='utf-8')
+    if fixture and not args.test_fixture: raise ValueError('test fixtures cannot be used to build production plugins')
+    work=out/'_build';work.mkdir(parents=True,exist_ok=True)
+    for stale in (out/(args.name+'.wasm'),out/(args.name+'.json'),work/'abi-report.json'):
+        stale.unlink(missing_ok=True)
     reference=args.reference.resolve() if args.reference else work/f'upstream-reference-wasm{args.bits}.wasm'
-    if args.reference is None:
-        probe(sdk,args.bits,args.emxx,reference)
-    mapping=contract(reference,args.bits)
-    bridge=work/'abi.c'; bridge.write_text(adapter(mapping),encoding='utf-8')
-    wasm=out/(args.name+'.wasm'); candidate=work/(args.name+'.wasm')
-    # The Clang target controls real pointer width; -m64 on the host does not.
-    run([args.clang,f'--target=wasm{args.bits}-unknown-unknown','-std=c11','-O2','-ffreestanding',
-         '-fno-builtin','-fwrapv','-ffp-contract=off','-fno-strict-aliasing','-ffunction-sections','-fdata-sections',
-         '-Werror=implicit-function-declaration','-Werror=incompatible-pointer-types','-Werror=return-type',
-         '-nostdlib','-I',sdk,'-I',ROOT/'native',generated,bridge,ROOT/'native/api.c',ROOT/'native/runtime.c',
-         '-Wl,--no-entry','-Wl,--export-memory','-Wl,--gc-sections','-Wl,-z,stack-size=131072','-o',candidate])
-    report=verify(candidate,reference,args.bits)
-    report['reference_kind']='offline-test-fixture' if fixture else 'upstream-reference'
-    report['sdk_header_sha256']=hashlib.sha256((sdk/'perlin_abi.h').read_bytes()).hexdigest()
-    report['reference_sha256']=hashlib.sha256(reference.read_bytes()).hexdigest()
-    report['source_sha256']=hashlib.sha256(source.read_bytes()).hexdigest()
-    # Verify a manifest before installing anything into the output directory.
-    manifest=args.manifest or source.with_name('plugin.json')
-    if manifest.is_file():
-        value=json.loads(manifest.read_text(encoding='utf-8'))
-        if not isinstance(value,dict): raise ValueError('plugin manifest must be a JSON object')
-    else:
-        if args.manifest: raise ValueError(f'manifest not found: {manifest}')
-        value={'name':args.name,'version':'0.1.0','permissions':[]}
-    shutil.copyfile(candidate,wasm)
+    if not args.reference:probe(sdk,args.bits,args.emxx,reference)
+    mapping=contract(reference,args.bits); sigs=inspect(reference)['functions']
+    plugin_type=args.plugin_type or ET.parse(project).findtext('.//PerlinPluginType')
+    if not plugin_type: raise ValueError('set <PerlinPluginType>Namespace.Plugin</PerlinPluginType> in the project or --plugin-type')
+    generate(work,mapping,sigs,args.bits,plugin_type)
+    compile_native(sdk,work,args.bits,args.cc,args.ar,args.host_symbol,args.clang)
+    published=work/'publish';shutil.rmtree(published,ignore_errors=True)
+    # Real C# compilation; no source-to-source compilation of plugin logic.
+    run([args.dotnet,'publish',project,'-c','Release','-o',published,
+         f'-p:NetWasmTarget=wasm{args.bits}',f'-p:PerlinGeneratedDir={work}',
+         '-p:NetWasmMissingApiAsError=true','-p:NetWasmCompiledUnits=false'])
+    # Inspect only freshly produced modules. Never accept a component or a
+    # module with additional runtime/JS/WASI imports.
+    errors=[];valid=[]
+    for index,raw in enumerate(sorted(published.rglob('*.wasm'))):
+        candidate=work/(f'checked-{index}.wasm')
+        try:
+            normalize(raw,candidate,reference,mapping,args.bits)
+            report=verify(candidate,reference,args.bits)
+        except (WasmError,ValueError,IndexError) as e:
+            errors.append(f'{raw.relative_to(published)}: {e}');continue
+        valid.append((raw,candidate,report))
+    if len(valid)!=1: raise ValueError('expected exactly one Perlin-compatible core module; found '+str(len(valid))+'\n'+'\n'.join(errors))
+    raw,candidate,report=valid[0]
+    manifest=(args.manifest or project.with_name('plugin.json')).resolve()
+    value=json.loads(manifest.read_text(encoding='utf-8'))
+    if not isinstance(value,dict):raise ValueError('manifest must be a JSON object')
+    report.update({'compiler':'Roslyn + NetWasm 0.15.1 AOT','reference_kind':'offline-fixture' if fixture else 'upstream-reference',
+                   'sdk_header_sha256':hashlib.sha256((sdk/'perlin_abi.h').read_bytes()).hexdigest(),
+                   'reference_sha256':hashlib.sha256(reference.read_bytes()).hexdigest(),
+                   'raw_wasm_sha256':hashlib.sha256(raw.read_bytes()).hexdigest(),
+                   'plugin_sha256':hashlib.sha256(candidate.read_bytes()).hexdigest(),
+                   'plugin_type':plugin_type})
+    try:
+        report['upstream_git_commit']=subprocess.check_output(['git','-C',str(sdk),'rev-parse','HEAD'],text=True,stderr=subprocess.DEVNULL).strip()
+    except (OSError,subprocess.CalledProcessError):
+        report['upstream_git_commit']=None
+    wasm=out/(args.name+'.wasm');shutil.copyfile(candidate,wasm)
     (out/(args.name+'.json')).write_text(json.dumps(value,indent=2,ensure_ascii=False)+'\n',encoding='utf-8')
     (work/'abi-report.json').write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8')
-    print(f'Built wasm{args.bits}: {wasm} ({wasm.stat().st_size:,} bytes)')
-    return wasm
+    print(f'Built real C# wasm{args.bits}: {wasm} ({wasm.stat().st_size:,} bytes)');return wasm
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('source',type=Path); p.add_argument('--bits',type=int,choices=[32,64],default=64)
-    p.add_argument('--api',type=Path,default=ROOT/'.deps/perlin-api',help='upstream perlin-api checkout or its sdk directory')
-    p.add_argument('--reference',type=Path,help='known-good upstream plugin built for this width; otherwise compile a probe using em++')
-    p.add_argument('--clang',default=os.environ.get('PERLIN_CLANG','clang'))
-    p.add_argument('--emxx',default=os.environ.get('PERLIN_EMXX','em++'))
-    p.add_argument('--output',type=Path); p.add_argument('--name',default=None)
-    p.add_argument('--manifest',type=Path)
+    p.add_argument('source',type=Path);p.add_argument('--bits',type=int,choices=[32,64],default=64)
+    p.add_argument('--api',type=Path,default=ROOT/'.deps/perlin-api')
+    p.add_argument('--reference',type=Path,help='known-good upstream-built core module of the same width')
+    p.add_argument('--cc',default=os.environ.get('PERLIN_CC','emcc'));p.add_argument('--ar',default=os.environ.get('PERLIN_AR','emar'))
+    p.add_argument('--clang',help='optional freestanding Clang driver instead of emcc');p.add_argument('--emxx',default=os.environ.get('PERLIN_EMXX','em++'))
+    p.add_argument('--dotnet',default=os.environ.get('DOTNET','dotnet'));p.add_argument('--host-symbol',default='perlin_call',help='upstream C SDK host linker symbol if different from perlin_call')
+    p.add_argument('--plugin-type');p.add_argument('--output',type=Path);p.add_argument('--name');p.add_argument('--manifest',type=Path)
     p.add_argument('--test-fixture',action='store_true',help=argparse.SUPPRESS)
-    args=p.parse_args(); args.name=args.name or args.source.parent.name or args.source.stem
-    import re
-    if not re.fullmatch(r'[A-Za-z0-9_-]+',args.name): p.error('name must use ASCII letters, digits, underscore or hyphen')
-    args.output=args.output or ROOT/'build'/f'wasm{args.bits}'/args.name
-    try: build(args)
-    except (CompileError,WasmError,ValueError,OSError,subprocess.CalledProcessError) as e:
-        p.exit(1,f'Build failed: {e}\n')
+    args=p.parse_args()
+    try:
+        project=project_for(args.source);args.name=args.name or project.stem.lower()
+        if not re.fullmatch(r'[A-Za-z0-9_-]+',args.name): raise ValueError('invalid plugin output name')
+        args.output=args.output or ROOT/'build'/f'wasm{args.bits}'/args.name
+        build(args)
+    except (OSError,ValueError,WasmError,subprocess.CalledProcessError,ET.ParseError) as e:p.exit(1,f'Build failed: {e}\n')
 
-if __name__=='__main__': main()
+if __name__=='__main__':main()

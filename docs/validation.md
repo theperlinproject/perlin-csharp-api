@@ -1,32 +1,28 @@
-# Validation and known limitations
+# Validation
 
-## Local verification for this delivery
-
-The available sandbox had Python, Clang 17 / LLD 17 and Node.js 22, but no .NET SDK, Emscripten SDK, Wasmtime Python package or Perlin executable. GitHub repository/header pages could be inspected through the browser, but the sandbox could not resolve GitHub for a git clone or raw download. Thus the local build used the independent test-only C header subset under `tests/fixture` and a fixture ABI reference. It is not the official SDK and is explicitly rejected by the production build unless the internal test flag is provided.
-
-| Check | Result |
+| Check | Local result |
 |---|---|
-| C# facade generation and drift check | Passed |
-| Frontend unit tests (valid and invalid source) | Passed |
-| Clang/LLD wasm32 compile using test fixture | Passed |
-| Clang/LLD wasm64 compile using test fixture | Passed |
-| Core module memory64 and i64 pointer signatures inspected | Passed |
-| wasm32 guest executed with mock host in Node.js | Passed |
-| wasm64 guest execution in a memory64-capable engine | Not run locally; CI configured |
-| Build using actual upstream checkout/reference | Not run locally; CI configured |
-| .NET reference/example project build | Not run locally; CI configured |
-| In-game Perlin load and platform compatibility | Not tested; maintainer release gate |
+| New low/high subscription ABI (including split-only reference) | Passed, both widths, fixture |
+| Generated managed ABI routes high word to index 1 | Passed, both widths |
+| Native bridge with test callbacks and actual memory32/memory64 | Passed, both widths |
+| Wrong memory width rejected | Passed, both widths |
+| Name-only ABI normalization on fixture | Passed, both widths |
+| Event 40 returns upper word bit 8 | Passed in wasm32 Node runtime |
+| Lifecycle, tick, key, chat, command and allocation mock tests | Passed in wasm32 Node runtime, C callback stand-in |
+| Real Roslyn + NetWasm build | Not run locally |
+| Memory64 runtime smoke | Not run locally |
+| Upstream SDK checkout at reported revision | Not run locally |
+| Actual Perlin client loading | Not run |
 
-The memory64 fixture build has an i64-pointer import and a memory64 declaration, not a renamed wasm32 file. The installed Node version rejected the wasm64 table limits in a minimal Clang-generated module even when its experimental memory64 flag was enabled, so this delivery does not claim local wasm64 runtime execution. The workflow uses a current Wasmtime with memory64 enabled for both architectures. It has not been executed from this environment.
+`python -m unittest discover -s tests -p 'test_*.py' -v` passed locally using Clang/LLD 17 and Node 22. The C-only fixture is intentionally not a compiled C# plugin. No production WASM binaries are included. The local environment had no .NET SDK, Wasmtime, live upstream checkout, or Perlin. CI installs .NET 10, resolves the pinned NetWasm compiler from NuGet, builds both widths against the real C SDK, verifies the physical ABI, and executes both guests in Wasmtime. No CI results are claimed yet.
 
-## Source references
+The exact reported error `unsupported upstream export perlin_subscriptions_hi: ((), (127,))` is covered by the new ABI fixture. `127`/`0x7f` is the Wasm i32 value type. Emscripten's `MEMORY64` deprecation is unrelated and the reference probe now uses the standard `-m32` / `-m64` driver flags.
 
-- Official project: https://github.com/theperlinproject/perlin-api
-- C SDK: https://github.com/theperlinproject/perlin-api/blob/main/sdk/perlin.h and https://github.com/theperlinproject/perlin-api/blob/main/sdk/perlin_abi.h
-- Upstream getting started and memory64 build defaults: https://github.com/theperlinproject/perlin-api/blob/main/docs/getting-started.md
-- Manifest and host sandbox: https://github.com/theperlinproject/perlin-api/blob/main/docs/manifest.md
-- .NET WASM build status: https://github.com/dotnet/runtime/issues/132798 and https://devblogs.microsoft.com/dotnet/extending-web-assembly-to-the-cloud/
+## References
 
-## Why not declare full compatibility?
-
-The local checks validate the compiler, test double, memory width, ABI shape and a smoke-test flow. They cannot establish the full actual host ABI or feature support. The first GitHub Actions run and an in-game test should be treated as integration gates. The limited language subset is intentional; ordinary .NET libraries or advanced C# constructs are not currently supported. Do not publish the mock fixtures as actual plugins or include test headers in a production SDK.
+- Upstream C SDK: https://github.com/theperlinproject/perlin-api
+- NetWasm output types and target widths: https://github.com/zion-sati/NetWasm/blob/main/docs/project-kinds.md
+- Runtime requirements and memory widths: https://github.com/zion-sati/NetWasm/blob/main/docs/targets-and-outputs.md
+- Native interop: https://github.com/zion-sati/NetWasm/blob/main/docs/static-native-interop.md
+- WIT bindings: https://github.com/zion-sati/NetWasm/blob/main/docs/wit-bindings.md
+- Pinned package: https://www.nuget.org/packages/NetWasm.Sdk/0.15.1

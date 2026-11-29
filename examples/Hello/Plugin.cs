@@ -2,25 +2,29 @@ using Perlin;
 
 namespace Hello;
 
-public static class Plugin
+public sealed class Plugin : PluginBase
 {
-    private static int ticks = 0;
+    private int ticks;
 
-    public static void OnEnable()
+    public override Events Subscriptions => Events.Tick | Events.Command | Events.Key | Events.ChatReceived;
+
+    public override void OnEnable()
     {
+        ticks = 0;
         Api.Log("Hello from C#!");
         Api.RegisterCommand("csharphello", "/csharphello", "Say hello from C#");
         Api.RegisterKey("hello", "C# greeting", "H");
     }
 
-    public static void OnDisable()
+    public override void OnDisable()
     {
+        Api.UnregisterCommand("csharphello");
         Api.Log("C# plugin disabled");
     }
 
-    public static void OnTick(float deltaSeconds, ulong tick)
+    public override void OnTick(float deltaSeconds, ulong tick)
     {
-        ticks = ticks + 1;
+        ticks++;
         if (ticks == 20)
         {
             ticks = 0;
@@ -35,7 +39,7 @@ public static class Plugin
         }
     }
 
-    public static void OnCommand(string name, string args, ulong player)
+    public override void OnCommand(string name, string args, ulong player)
     {
         if (name == "csharphello")
         {
@@ -43,7 +47,7 @@ public static class Plugin
         }
     }
 
-    public static void OnKey(string id, bool down)
+    public override void OnKey(string id, bool down)
     {
         if (down && id == "hello")
         {
@@ -51,7 +55,7 @@ public static class Plugin
         }
     }
 
-    public static void OnChatReceived(string sender, string message)
+    public override void OnChatReceived(string sender, string message)
     {
         if (message == "hello c#")
         {
@@ -59,7 +63,7 @@ public static class Plugin
         }
     }
 
-    private static void Greet()
+    private void Greet()
     {
         Api.Message("Hello from C# — powered by Perlin!");
         double x = 0.0;

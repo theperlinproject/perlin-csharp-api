@@ -1,37 +1,21 @@
-# Maintaining the SDK
+# Maintaining Perlin C# bindings
 
 ## Architecture
 
-`perlin-api` stays authoritative. In production, `native/perlin_cs.h` includes its `perlin.h`; `native/api.c` uses the official generated request/response types, call wrappers, arenas and status constants. `tools/compiler.py` lowers the supported C# source subset into a C translation unit. The `bindings.json` registry links method signatures to native wrapper symbols and generates `src/Perlin.Api/Api.g.cs` for developer tooling. There are no numeric host operation IDs in the production wrappers.
+1. `tools/build.py` builds a reference module from `PERLIN_REGISTER` in the official upstream C++ SDK. The reference is used only as an ABI oracle.
+2. `tools/wasm.py` checks the binary signatures, memory width and exports; `tools/managed.py` emits scalar WIT and C# boundary methods. It never parses or translates plugin logic.
+3. `native/` includes the official C SDK and supplies native functions used through `LibraryImport`. Native callbacks use named `UnmanagedCallersOnly` entries. `host.c` routes the SDK's host-call linker symbol through a managed WIT import to the sole physical `perlin.call` host function.
+4. The plugin and SDK are compiled by Roslyn to CIL; NetWasm.Sdk 0.15.1 compiles the reachable IL and links its runtime, GC and the width-specific C archive. `OutputType=CoreModule` avoids a WASI component. Both target widths use ordinary native pointer types (`nuint`/pointer in C#, `uintptr_t`/pointer in C); fixed-size wire lengths remain `uint32_t`.
+5. `tools/normalize.py` only renames the import/export strings of a compatible module. It cannot modify signatures, indices, memory or instructions. `verify` enforces the expected Perlin signatures, one nonshared memory, reactor entry, and single import.
 
-The generated C code and runtime are linked with Clang/LLD, with `--target=wasm64-unknown-unknown` by default or the corresponding wasm32 target. This gives true pointer-sized C ABI types, while lengths, operation IDs and status codes remain 32-bit. The artifact is a freestanding core reactor with exported memory and an `_initialize` function; there is no command `_start`, WASI dependency, JavaScript or managed runtime.
+## Upstream changes
 
-The project intentionally avoids guessing the exact lifecycle export names. `tools/build.py` compiles a tiny upstream C++ plugin as a **build-time reference only**, or accepts a user-provided reference of the same architecture and upstream revision. `tools/wasm.py` discovers recognized Perlin export signatures, emits matching C exports, and compares the finished module with the reference. The C++ SDK is not used to implement any C# API method or linked into the output. A changed/unknown export fails explicitly. This is a structural check, not proof of host lifecycle semantics; maintainers must verify when enable/disable and subscription queries occur in the actual host. `perlin_init`/`perlin_start`, if present with supported signatures, currently map to an idempotent enable, and `perlin_shutdown`/`perlin_deinit` to disable.
+The reported revision exposes `perlin_subscriptions_hi: () -> i32`. Low/legacy subscription functions return word 0; high returns word 1; indexed subscription exports return their requested word. Update the native mask logic as new events are bound, not by ignoring extra exports. New unknown signatures are deliberate build failures. Use the pinned upstream revision in CI, then explicitly qualify any later revision.
 
-`native/runtime.c` uses a bounded, aligned event allocation buffer rather than a wrapping allocation that could overwrite live payloads. Default event capacity is 1 MiB with 64 concurrent allocations. The host is assumed to serialize callbacks as in the upstream manifest documentation; no arbitrary thread or reentrant host-call support is promised. Temporary host responses use a 128 KiB fixed arena. Adjust only after tests, and do not store pointers into an arena beyond its call.
+## Add a binding
 
-## Add an operation
+Use the generated `Perlin*Request`/response types and operations in `native/api.c`, with a bounded arena. Flatten any native struct to simple scalar/pointer-length parameters in `native/interop.c`, and declare the matching `LibraryImport` in `src/Perlin.Api/Api.cs`. Never assume managed object layouts match C. Copy strings and return values to managed storage. Add callback support in `native/events.c`, `PluginBase`, and `tools/managed.py` for new events. Add mock-host tests for request and response bytes and negative statuses.
 
-1. Identify the request, response, and wrapper in upstream `sdk/perlin_abi.h`; use the matching upstream revision. Check the permission and host support in the schema/API documentation.
-2. Declare a C wrapper in `native/perlin_cs.h` and implement it in `native/api.c`. Return the status directly. Prefer fixed-width types, and copy or transform any arena-owned response data before the arena is reused. Never serialize native structure padding or pointer values yourself.
-3. Add the public signature and C symbol to `bindings.json`. Use the supported scalar/string types and `out` parameters. Run `python tools/facade.py`. It is a reference assembly, not a runtime implementation.
-4. Add positive and negative frontend tests. For host-call coverage, extend the Wasmtime mock to check the official wire encoding and errors. Extend the fixture only to support offline tests, never as an alternate production SDK.
-5. Run the wasm32 and wasm64 builds and tests; confirm the API call in actual Perlin before releasing.
+## Toolchain and deployment
 
-## Add an event
-
-Add an entry to `EVENTS` in `tools/compiler.py`: handler name, C# parameter types, official event enum name, payload type suffix, and the decoded C fields. The emitter generates subscription bits and dispatch calls using the official `perlin_decode_event_*` wrappers. Extend `docs/api.md` and the smoke test. Cancellable events need an explicit design for flow results and permissions; the initial handlers always return continue.
-
-## Upgrade upstream and dependencies
-
-Set repository variable `PERLIN_API_REF` to an immutable commit or tag. The initial CI defaults to `main` intentionally so the maintainer sees upstream changes while bootstrapping. For release builds, also pin Emscripten, Wasmtime, and action references to vetted versions/commits. The report records the reference and header hashes; CI logs the checked-out upstream Git SHA. Do not ship if a probe/build/ABI test fails. The reference probe can be replaced with the upstream's own built example via `--reference` if the C++ compiler/toolchain requires special flags.
-
-Verify the exact host ABI on each supported engine, not just Wasmtime. Test installing the same plugin in Perlin with both architectures; exercise enable/disable/reload, commands, chat, key input, malformed events, denied or unavailable calls, and multiple plugins. Confirm the Mods screen identifies the correct bitness and the host does not trap.
-
-## Recommended next work
-
-- **First:** run the workflow against the real C SDK and verify the host lifecycle in Perlin. Pin the upstream revision and toolchains. Add Windows CI and runtime integration tests with actual WasmEdge and wasm3 builds.
-- Expand the binding surface with typed player/inventory/world/state, UI, gfx, storage, settings and server APIs. Generate more of the bindings from the upstream schema, keeping all host codecs in C.
-- Replace or augment the restricted frontend with a Roslyn syntax/semantic frontend or a vetted C# AOT compiler with real wasm64 support. Add structs/arrays, memory ownership and generics deliberately; do not assume CLR semantics from a C transpiler.
-- Once an appropriate full C# runtime supports the same core memory64 ABI, preserve the public API and replace the compiler backend instead of changing the host ABI. Keep memory32 compatibility and measure startup, size and runtime cost.
-- Publish the actual supported compiler and SDK packaging (for example, a .NET tool plus project template) after integration testing. No NuGet or release publication is enabled by this starter.
+NetWasm is pre-1.0 and uses a separate runtime from desktop .NET. Pin versions and verify the runtime/feature set against actual Perlin engines. In particular, CoreModule supports both widths, but modern exception handling, table/memory64, SIMD and other Wasm features must be accepted by the engine. A green ABI check alone does not establish loadability. The real Wasmtime mock-host test and actual Perlin integration are separate required gates. Keep NetWasm and upstream notices with redistributions as applicable.

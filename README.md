@@ -1,126 +1,80 @@
 # Perlin C# API
 
-An early, runtime-free C# plugin SDK for [Perlin](https://github.com/theperlinproject/perlin-api). It compiles a deliberately small subset of C# ahead of time to C and then **real core WebAssembly**. The default target is **wasm64 / memory64**; wasm32 is also available.
+Real C# plugins compiled ahead of time to standalone core WebAssembly, using Roslyn (C# to CIL) and [NetWasm](https://github.com/zion-sati/NetWasm) (CIL to Wasm). The Perlin-facing wire codecs and event decoders come from the upstream [C SDK](https://github.com/theperlinproject/perlin-api), not a reimplementation in C#.
 
-> **Status: maintainer starter, not a production release.** This is not a full .NET runtime or a general C# compiler. Both memory widths have been built and inspected against the included offline test double; the wasm32 guest has passed a mock-host execution test. The upstream build and in-game integration still need verification. See [validation](docs/validation.md).
+**Default: wasm64 / Memory64.** wasm32 is selectable. No C#-to-C transpiler, browser, JS adapter, WASI component or external CLR is required by the intended guest. NetWasm supplies a smaller managed runtime and GC inside the module. Its supported .NET profile is not equivalent to desktop .NET.
 
-## Why this approach?
-
-Perlin's existing C SDK is the authoritative API. Its generated `sdk/perlin_abi.h` defines host operations, wire codecs and fixed-width protocol values. This project consumes `sdk/perlin.h` directly. It does not fork the protocol, create a new host import, or require a CLR, JavaScript, a component-model adapter, or a WASI filesystem inside the game.
-
-```text
-Plugin.cs  -->  Perlin AOT frontend  -->  generated C
-                                             |
-                             native/api.c + upstream sdk/perlin.h
-                                             |
-                               Clang / LLD (wasm64 or wasm32)
-                                             |
-                                      plugin.wasm + plugin.json
-```
-
-The regular .NET WASI ecosystem cannot be assumed to produce memory64 modules. Rather than advertise a nonexistent `wasi-wasm64` runtime identifier, this starter uses a small native compiler backend. The .NET reference assembly is only for IDE support and C# type checking. It does not ship with the guest.
+> Integration starter: the local environment cannot run dotnet/NetWasm or access the live upstream checkout. The native bridge and split subscription ABI have passed fixture tests for both memory widths; the real C# compiler and Perlin integration must pass CI before release. See [validation](docs/validation.md).
 
 ## Write a plugin
 
 ```csharp
 using Perlin;
 
-public static class Plugin
-{
-    public static void OnEnable()
-    {
-        Api.Log("Hello from C#!");
-        Api.RegisterCommand("hello", "/hello", "Say hello");
-    }
+namespace Hello;
 
-    public static void OnCommand(string name, string args, ulong player)
+public sealed class Plugin : PluginBase
+{
+    private int ticks;
+    public override Events Subscriptions => Events.Tick;
+
+    public override void OnEnable() => Api.Log("Hello from C#!");
+
+    public override void OnTick(float deltaSeconds, ulong tick)
     {
-        if (name == "hello")
+        if (++ticks == 20)
         {
-            Api.Message("Hello from Perlin!");
+            ticks = 0;
+            Api.Log("Twenty ticks!");
         }
     }
 }
 ```
 
-Use [examples/Hello](examples/Hello) as a starting point. Open `Perlin.CSharp.sln` in Visual Studio or Rider for normal editing and completion. `dotnet build` checks the C# project; it does **not** create the WebAssembly plugin. The AOT compiler is the deployment build.
+Copy `examples/Hello` as a starting project. Set `PerlinPluginType` in its `.csproj` to your fully qualified plugin type, keep a public parameterless constructor, and edit the accompanying `plugin.json`. `PluginBase` is instantiated once per guest module; use lifecycle callbacks for state and resource cleanup. This is ordinary C# with classes, methods, managed strings and arrays; compatible libraries may be referenced through MSBuild/NuGet. There is no custom parser or syntax subset. NetWasm has its own runtime/API limitations; unsupported APIs can cause a build error or fail at runtime.
 
 ## Build
 
-Requirements:
+Install:
 
-- Python 3.10 or later, Git, and Clang/LLD with the wasm32 and wasm64 targets.
-- Emscripten SDK with standalone memory64 support, activated in your shell, for the upstream ABI reference probe. Alternatively, supply a known-good upstream-built reference `.wasm` of the same width with `--reference`.
-- .NET 8 SDK is optional for IDE/reference-project validation.
-
-From this repository's root, fetch the official C SDK:
+- .NET SDK 10.0.303 or newer in the 10.x family (`global.json` pins the SDK family and NetWasm.Sdk 0.15.1). The compiler comes from NuGet during restore.
+- Python 3.11+, Git, and an activated Emscripten SDK with `emcc`, `em++`, `emar` and working wasm64 support.
+- The upstream Perlin C SDK at the revision corresponding to the target client.
 
 ```sh
 git clone https://github.com/theperlinproject/perlin-api.git .deps/perlin-api
+git -C .deps/perlin-api checkout a7f7bfb16655379d6e9a5b8a7134c60c684cb785
+# Activate emsdk (for example: source ~/emsdk/emsdk_env.sh)
+python tools/build.py examples/Hello/Hello.csproj --name hello
+python tools/build.py examples/Hello/Hello.csproj --name hello --bits 32
 ```
 
-Use an upstream commit/tag matching your Perlin build. The current CI defaults to `main` while the project is being bootstrapped; pin `PERLIN_API_REF` before publishing a release.
+On Windows, activate the Emscripten SDK in PowerShell first and use `py -3` instead of `python` if necessary. The script accepts `--cc`, `--emxx`, `--ar`, `--dotnet`, `--api`, `--reference` and `--output` to select tools and paths. Windows launcher names and builds have not been verified here. `--reference` must point to a known-good, same-width core plugin from the matching SDK revision.
 
-### Linux / macOS
+`tools/build.py` compiles the official C++ sample as an ABI oracle, generates a scalar WIT contract and C# ABI glue, compiles the upstream C bridge as an archive, and calls normal `dotnet publish` on the plugin project. The WIT bindings describe physical scalar arguments only; the final output is a raw core module, not a WIT component. A name-only normalization reconciles compiler export/import spellings with the Perlin contract. The build fails on unknown exports, incompatible signatures, extra imports, shared memory, or the wrong memory width. No fallback transpiler is present.
 
-With Emscripten activated (`source /path/to/emsdk/emsdk_env.sh`):
-
-```sh
-python3 tools/build.py examples/Hello/Plugin.cs --name hello --clang "$(em-config LLVM_ROOT)/clang"
-# Explicit wasm32 alternative
-python3 tools/build.py examples/Hello/Plugin.cs --name hello --bits 32 --clang "$(em-config LLVM_ROOT)/clang"
-```
-
-### Windows (PowerShell)
-
-Activate Emscripten using `emsdk_env.ps1` in the Emscripten SDK directory first. In the C# repository:
-
-```powershell
-$llvm = (em-config LLVM_ROOT).Trim()
-py -3 tools/build.py examples/Hello/Plugin.cs --name hello --clang (Join-Path $llvm 'clang.exe') --emxx em++.bat
-# Optional 32-bit guest:
-py -3 tools/build.py examples/Hello/Plugin.cs --name hello --bits 32 --clang (Join-Path $llvm 'clang.exe') --emxx em++.bat
-```
-
-If an LLVM installation already provides `clang` and `wasm-ld` on PATH, omit `--clang`. If the Emscripten launcher is not called `em++.bat` on your platform, set `--emxx` to its actual path. Windows commands are supplied for the maintainer to verify; Windows was not available in the development environment.
-
-`--reference path/to/upstream-plugin.wasm` skips the reference-probe compilation. Use only a module built against the same upstream revision and target architecture. `--api path/to/perlin-api` selects a different checkout. Run `python tools/build.py --help` for the rest of the options.
-
-The final files are:
+Artifacts:
 
 ```text
 build/wasm64/hello/hello.wasm
 build/wasm64/hello/hello.json
-build/wasm64/hello/_build/abi-report.json  # build diagnostics, not installed
+build/wasm64/hello/_build/abi-report.json
 ```
 
-For wasm32 the directory is `build/wasm32/hello`. Copy **only** the matching `.wasm` and `.json` to Perlin's mods folder. The manifest is taken from `plugin.json` beside the source or via `--manifest`. See the [upstream manifest documentation](https://github.com/theperlinproject/perlin-api/blob/main/docs/manifest.md) for permissions and settings. The example needs no additional permissions.
+For wasm32, the output is under `build/wasm32/hello`. Only the verified `.wasm` and `.json` are intended for the mods folder; the ABI report is diagnostic. Use the matching Perlin engine and verify actual load before distributing. NetWasm uses modern WebAssembly instructions, including exception handling; an engine that lacks these features cannot load the module even if its memory width and ABI match.
 
-The build checks the memory declaration and pointer signatures, compares guest export names/signatures with an upstream reference, rejects unexpected imports, and writes a report with the source, SDK header, and reference hashes. It will stop rather than silently producing a wasm32 module for a wasm64 request.
+## GitHub Actions
 
-## Initial API surface
+CI runs the offline bridge tests, builds the managed SDK library, and builds the example from real C# with both memory widths. The matrix checks out the upstream revision from the supplied failure log by default; set the repository variable `PERLIN_API_REF` to override it. Wasmtime mock-host execution is required before the per-width artifacts are uploaded. CI has read-only permissions and performs no pushes or deployments.
 
-The starter includes `Api.Log`, `Message`, `Toast`, `Clock`, `PlayerPosition`, `RegisterCommand`, `UnregisterCommand`, `RegisterKey`, and `TextEquals`. Host methods return integer `Status` values; `Clock` and `PlayerPosition` return their data through `out` parameters. There is a fixed set of optional event handlers (`OnDisable`, `OnTick`, `OnFrame`, `OnChatReceived`, `OnKey`, `OnCommand`) and required `OnEnable`.
+The `perlin_subscriptions_hi` error is addressed by accepting the `() -> i32` export and routing it to subscription word 1. Low/legacy exports use word 0. The reference build uses `-m32` or `-m64` instead of the deprecated `-sMEMORY64` flag. Unknown ABI changes still fail explicitly.
 
-See [language and API reference](docs/api.md) for signatures and limitations, and [maintainer guide](docs/maintaining.md) for adding C bindings and eventually expanding the compiler.
+## Notes for migrating from the original starter
 
-## CI
+Replace the old starter files rather than merely overlaying this ZIP; delete obsolete `tools/compiler.py`, `tools/facade.py`, `bindings.json`, and `tests/test_compiler.py` if present. Preserve your repository's license and any unrelated changes. The previous static callback example is replaced by the `PluginBase` class pattern. The build still accepts a `.cs` path if it sits next to exactly one `.csproj`, but the project is the compilation unit.
 
-`.github/workflows/ci.yml` contains:
+See [API reference](docs/api.md), [maintainer guide](docs/maintaining.md), and [validation](docs/validation.md).
 
-- Reference assembly and sample project build with .NET 8; compiler tests and generated facade drift checks.
-- A wasm32/wasm64 matrix that checks out the actual `perlin-api`, compiles the upstream reference and the C# example, checks the binary ABI, and exercises it with a mock host in Wasmtime.
-- Downloadable per-architecture GitHub Actions artifacts containing the example `.wasm`, manifest, and ABI report.
+## Licensing
 
-No deployment, release, secrets or write permission is required. Pin upstream and the SDK/toolchain versions before treating CI artifacts as releases. Actual Perlin/WasmEdge/wasm3 loading is a separate release gate.
-
-Local tests (no external Python packages required for the frontend/fixture tests):
-
-```sh
-python tools/facade.py --check
-python -m unittest discover -s tests -p 'test_*.py' -v
-```
-
-## License
-
-The target repository uses the MIT license. Preserve its original `LICENSE` when merging this starter into the repository. The separately checked-out `perlin-api` is governed by its own license.
+Retain the destination repository's MIT license. NetWasm's compiler and tools use the NetWasm Community License; its deployable runtime and libraries have separate licenses and notices. Review the [license map](https://github.com/zion-sati/NetWasm/blob/main/LICENSE-MAP.md) and preserve notices as applicable. The compiler is an external build dependency, not vendored here. See [LICENSE-NOTE.md](LICENSE-NOTE.md).

@@ -72,10 +72,11 @@ def contract(path,bits):
     # C SDK signatures, with pointer widths derived from the core module.
     known={'perlin_alloc':((I32,),(p,)), 'perlin_free':((p,),()),
            'perlin_api_revision':((),(I32,)), 'perlin_api_version':((),(I32,)),
-           'perlin_subscriptions':((),(I32,)), 'perlin_subscriptions_word':((I32,),(I32,))}
+           'perlin_subscriptions':((),(I32,)), 'perlin_subscriptions_lo':((),(I32,)),
+           'perlin_subscriptions_hi':((),(I32,)), 'perlin_subscriptions_word':((I32,),(I32,))}
     for n in ('perlin_alloc','perlin_free'):
         require(f.get(n)==known[n],f'reference does not expose expected {n} signature')
-    require(any(f.get(n)==known[n] for n in ('perlin_subscriptions','perlin_subscriptions_word')), 'reference does not expose a recognized subscription function')
+    require(any(f.get(n)==known[n] for n in ('perlin_subscriptions','perlin_subscriptions_lo','perlin_subscriptions_word')), 'reference does not expose a recognized subscription function')
     result={}; dispatch=[]
     for n,s in f.items():
         if not n.startswith('perlin_'): continue
@@ -101,6 +102,8 @@ def adapter(mapping):
         'api_revision':'uint32_t {n}(void) {{ return PERLIN_API_REVISION; }}',
         'api_version':'uint32_t {n}(void) {{ return PERLIN_API_VERSION; }}',
         'subscriptions':'uint32_t {n}(void) {{ return pc_subscriptions_word(0); }}',
+        'subscriptions_lo':'uint32_t {n}(void) {{ return pc_subscriptions_word(0); }}',
+        'subscriptions_hi':'uint32_t {n}(void) {{ return pc_subscriptions_word(1); }}',
         'subscriptions_word':'uint32_t {n}(uint32_t word) {{ return pc_subscriptions_word(word); }}',
         'dispatch':'uint32_t {n}(uint32_t id, const void *data, uint32_t len) {{ return pc_dispatch(id, data, len); }}',
         'dispatch_void':'void {n}(uint32_t id, const void *data, uint32_t len) {{ (void)pc_dispatch(id, data, len); }}',
@@ -127,7 +130,7 @@ def verify(path,reference,bits):
     for n in mapping:
         require(info['functions'].get(n)==ref['functions'][n],f'ABI signature mismatch: {n}')
     expected=('perlin','call',0,((I32,p,I32,p,I32),(I32,)))
-    require(all(i==expected for i in info['imports']),'unexpected guest import (only perlin.call is allowed)')
+    require(info['imports']==[expected],'unexpected guest import (only perlin.call is allowed)')
     return {'memory_bits':bits,'imports':[f'{m}.{n}' for m,n,_,_ in info['imports']],
             'exports':{n:{'params':list(s[0]),'results':list(s[1])} for n,s in sorted(info['functions'].items())},
             'reactor':True,'reference_verified':True}

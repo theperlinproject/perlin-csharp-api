@@ -1,0 +1,24 @@
+<Project>
+  <!-- tools/build.py prepares width-specific native code and the exact WIT ABI. -->
+  <PropertyGroup>
+    <NetWasmWorld>perlin:guest@0.1.0/guest</NetWasmWorld>
+    <NetWasmWitPath>$(PerlinGeneratedDir)/wit</NetWasmWitPath>
+    <NetWasmOptimization>O3</NetWasmOptimization>
+    <NetWasmTypeNames>false</NetWasmTypeNames>
+    <NetWasmStructuredDiagnostics>false</NetWasmStructuredDiagnostics>
+    <NetWasmManagedStackTrace>false</NetWasmManagedStackTrace>
+    <NetWasmMissingApiAsError>true</NetWasmMissingApiAsError>
+    <NetWasmCompiledUnits>false</NetWasmCompiledUnits>
+    <NetWasmGarbageCollector>Compact</NetWasmGarbageCollector>
+    <WarningsAsErrors>$(WarningsAsErrors);NW1017</WarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(PerlinGeneratedDir)' != ''">
+    <NetWasmWit Include="$(PerlinGeneratedDir)/wit/guest.wit" World="$(NetWasmWorld)" Namespace="Perlin.Generated" Accessibility="Internal" />
+    <Compile Include="$(PerlinGeneratedDir)/Guest.g.cs" />
+    <NativeLibrary Include="$(PerlinGeneratedDir)/libperlin_native.a" NetWasmLibraryName="perlin_native" WasmTarget="$(NetWasmTarget)" />
+  </ItemGroup>
+  <Target Name="RequirePerlinAbi" BeforeTargets="PrepareForBuild" Condition="'$(DesignTimeBuild)' != 'true'">
+    <Error Condition="'$(PerlinGeneratedDir)' == '' Or !Exists('$(PerlinGeneratedDir)/Guest.g.cs')" Text="Run python tools/build.py path/to/Plugin.csproj first. It prepares the upstream ABI and invokes dotnet publish." />
+    <Error Condition="'$(NetWasmTarget)' != 'wasm32' And '$(NetWasmTarget)' != 'wasm64'" Text="Perlin supports wasm32 and wasm64 only." />
+  </Target>
+</Project>
