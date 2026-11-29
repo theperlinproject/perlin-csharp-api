@@ -12,7 +12,7 @@ import sys
 import xml.etree.ElementTree as ET
 from managed import generate
 from core_output import publish_core
-from terminal import localize
+from runtime_link import locate_runtime, link_runtime
 from normalize import normalize
 from wasm import contract, inspect, verify, WasmError
 
@@ -66,7 +66,7 @@ def build(args):
     fixture=(sdk/'TEST_FIXTURE_ONLY').exists()
     if fixture and not args.test_fixture: raise ValueError('test fixtures cannot be used to build production plugins')
     work=out/'_build';work.mkdir(parents=True,exist_ok=True)
-    for stale in (out/(args.name+'.wasm'),out/(args.name+'.json'),work/'abi-report.json',work/'raw-core.wasm',work/'raw-abi.json',work/'dotnet.log'):
+    for stale in (out/(args.name+'.wasm'),out/(args.name+'.json'),work/'abi-report.json',work/'raw-core.wasm',work/'raw-abi.json',work/'dotnet.log',work/'raw-runtime.wasm',work/'runtime-abi.json',work/'runtime-link-plan.json',work/'runtime-candidates.json',work/'localized-core.wasm',work/'checked-core.wasm'):
         stale.unlink(missing_ok=True)
     reference=args.reference.resolve() if args.reference else work/f'upstream-reference-wasm{args.bits}.wasm'
     if not args.reference:probe(sdk,args.bits,args.emxx,reference)
@@ -77,13 +77,14 @@ def build(args):
     compile_native(sdk,work,args.bits,args.cc,args.ar,args.host_symbol,args.clang)
     # Roslyn and NetWasm AOT must finish successfully. The SDK's optional
     # component/host packaging is not the Perlin plugin format; handle only
-    # the two known post-emission errors, then package the emitted core.
+    # the two known post-emission errors, then link the real runtime and package the emitted core.
     raw,packaging=publish_core(args.dotnet,project,work,args.bits,ROOT)
     raw_copy=work/'raw-core.wasm'
     shutil.copyfile(raw,raw_copy)
     (work/'raw-abi.json').write_text(json.dumps(inspect(raw_copy),indent=2)+'\n',encoding='utf-8')
     localized=work/'localized-core.wasm'
-    terminal_method=localize(raw_copy,localized,args.bits,args.wasm_merge)
+    runtime=locate_runtime(raw,work,args.bits)
+    link_report=link_runtime(raw_copy,runtime,localized,args.bits,mapping,reference,args.wasm_merge)
     candidate=work/'checked-core.wasm'
     normalize(localized,candidate,reference,mapping,args.bits)
     report=verify(candidate,reference,args.bits)
@@ -97,7 +98,7 @@ def build(args):
                    'plugin_sha256':hashlib.sha256(candidate.read_bytes()).hexdigest(),
                    'plugin_type':plugin_type,
                    'recovered_packaging_diagnostics':packaging,
-                   'terminal_exception_policy':terminal_method})
+                   **link_report})
     try:
         report['upstream_git_commit']=subprocess.check_output(['git','-C',str(sdk),'rev-parse','HEAD'],text=True,stderr=subprocess.DEVNULL).strip()
     except (OSError,subprocess.CalledProcessError):

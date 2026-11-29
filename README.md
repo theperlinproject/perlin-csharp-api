@@ -4,7 +4,7 @@ Real C# plugins compiled ahead of time to standalone core WebAssembly, using Ros
 
 **Default: wasm64 / Memory64.** wasm32 is selectable. No C#-to-C transpiler, browser, JS adapter, WASI component or external CLR is required by the intended guest. NetWasm supplies a smaller managed runtime and GC inside the module. Its supported .NET profile is not equivalent to desktop .NET.
 
-> The supplied GitHub Actions logs confirm successful C# and NetWasm AOT emission for both widths at upstream commit `a7f7bfb16655379d6e9a5b8a7134c60c684cb785`. The subsequent SDK packaging failed with NW1009 / NW1010. This revision takes over Perlin-specific core packaging after those precise failures. The complete new build still requires CI qualification; .NET/NetWasm and the upstream checkout are unavailable in the local test environment. See [validation](docs/validation.md).
+> The reported builds emitted real C# AOT cores for both targets but the recovered managed core still imported `netwasm.runtime.v1.initialize` (`i32,i32,i32` on wasm32 and `i64,i32,i32` on wasm64). The managed core alone is not a standalone plugin. This revision requests the SDK's raw output, links its application-specific native runtime, and retains strict Perlin ABI verification. Full NetWasm and Perlin integration remain unverified locally. See [validation](docs/validation.md).
 
 ## Write a plugin
 
@@ -38,7 +38,7 @@ Copy `examples/Hello` as a starting project. Set `PerlinPluginType` in its `.csp
 Install:
 
 - .NET SDK 10.0.303 or newer in the 10.x family (`global.json` pins the SDK family and NetWasm.Sdk 0.15.1). The compiler comes from NuGet during restore.
-- Python 3.11+, Git, and an activated Emscripten SDK with `emcc`, `em++`, `emar` and working wasm64 support. Binaryen `wasm-merge` is needed if the compiler places its diagnostic hook before the Perlin host import. CI finds the Emscripten-bundled merger or downloads a checksum-verified official release.
+- Python 3.11+, Git, and an activated Emscripten SDK with `emcc`, `em++`, `emar` and working wasm64 support. Binaryen `wasm-merge` and `wasm-opt` are required to fuse the managed and runtime cores. CI finds the Emscripten-bundled merger or downloads a checksum-verified official release.
 - The upstream Perlin C SDK at the revision corresponding to the target client.
 
 ```sh
@@ -53,13 +53,13 @@ On Windows, activate the Emscripten SDK in PowerShell first and use `py -3` inst
 
 `tools/build.py` compiles the official C++ sample as an ABI oracle, generates a scalar WIT contract and C# ABI glue, compiles the upstream C bridge as an archive, and invokes `dotnet publish` to run Roslyn and NetWasm. Always build plugins through `tools/build.py`, not by distributing a direct `dotnet publish` artifact. The final format is a raw core module, not a WIT component.
 
-### NetWasm 0.15.1 packaging fix
+### NetWasm 0.15.1 raw runtime linking
 
-- **NW1009 (wasm32):** NetWasm's plain-core packaging rejects its own `netwasm.host.v1#report_terminal_exception_v2` import. The Perlin packager resolves that specific diagnostic function to a guest-local `unreachable` trap, using the exact function signature from the emitted module. Caught plugin exceptions still use the existing logging callback. An uncaught terminal exception traps; it never returns fake success.
-- **NW1010 (wasm64):** the component encoder has no memory64 producer support. Instead of attempting to distribute a component, the packager consumes the actual core emitted by NetWasm. The helper accepts only the two known post-emission packaging diagnostics, requires a newly emitted core artifact, and rejects other compiler/linker/restore errors. A direct `dotnet publish` may still report the known packaging error with this pinned SDK; the Perlin helper is the final packager.
-- **CS8669:** the generated C# file now explicitly enables nullable annotations.
+The SDK is invoked with `NetWasmRawWasm=true`, which requests raw module output instead of the unsupported memory64 component format. The previous recovery logic remains limited to the exact NW1009/NW1010 packaging diagnostics, and is not enough by itself: when the core imports `netwasm.runtime.v1`, a matching application-specific runtime module must also have been produced in the same invocation. `tools/runtime_link.py` locates it from the SDK's component-runtime items and isolated artifact tree, checks the target width and function signatures, and uses Binaryen to fuse runtime and managed dependencies in both directions. It never replaces `initialize` or GC/native functions with stubs.
 
-For the common `[perlin.call, terminal reporter]` import order, localization preserves every original function index. If the order is reversed, Binaryen `wasm-merge` links the typed, memoryless trap shim. Name normalization and the strict Perlin ABI verifier run afterwards. Unknown imports, invalid signatures, extra Perlin exports, shared memory and wrong widths still fail. The final module must contain only the real `perlin.call` host import. No C# transpiler or fake host is used in production.
+The linked cores must use one nonshared linear memory. If both cores import the single raw host memory, the linker materializes that resource using their compatible physical limits; independent memories are rejected. The runtime's startup/constructor entry, if present, is preserved in the explicit reactor initializer. Only the terminal exception reporter is replaced by a typed trap, since Perlin cannot provide the NetWasm diagnostic host. Unused runtime exports and support imports are removed with Binaryen's dead-code elimination. All reachable external imports other than the real `perlin.call` are rejected. The final ABI verifier and Wasmtime smoke test remain mandatory.
+
+This is a raw-core packaging integration, not a compiler fork, source transpiler, or change to the Perlin runtime. No component is distributed. See the [NetWasm raw-output and layout documentation](https://github.com/zion-sati/NetWasm/blob/main/docs/targets-and-outputs.md) and [configuration reference](https://github.com/zion-sati/NetWasm/blob/main/docs/configuration.md). The exact artifact layout of the pinned SDK has not been reproduced locally, so runtime discovery, binary merging and execution of the actual NetWasm output still need CI qualification.
 
 Artifacts:
 
@@ -75,7 +75,7 @@ For wasm32, the output is under `build/wasm32/hello`. Only the verified `.wasm` 
 
 CI runs the offline bridge tests, builds the managed SDK library, and builds the example from real C# with both memory widths. The matrix checks out the upstream revision from the supplied failure log by default; set the repository variable `PERLIN_API_REF` to override it. Wasmtime mock-host execution is required before the per-width artifacts are uploaded. CI has read-only permissions and performs no pushes or deployments.
 
-CI preserves `dotnet.log`, the AOT `raw-core.wasm`, its physical `raw-abi.json`, and the reference/final modules in `diagnostics-wasm32` / `diagnostics-wasm64` if a matrix job fails. Successful jobs upload only verified plugins, manifests, and ABI reports.
+CI preserves `dotnet.log`, all isolated raw Wasm artifacts, the managed and runtime ABI inventories, runtime link plan and intermediate modules, and the reference/final modules in `diagnostics-wasm32` / `diagnostics-wasm64` if a matrix job fails. Successful jobs upload only verified plugins, manifests, and ABI reports.
 
 The `perlin_subscriptions_hi` error is addressed by accepting the `() -> i32` export and routing it to subscription word 1. Low/legacy exports use word 0. The reference build uses `-m32` or `-m64` instead of the deprecated `-sMEMORY64` flag. Unknown ABI changes still fail explicitly.
 

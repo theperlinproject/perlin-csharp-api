@@ -22,7 +22,7 @@ jobs:
       - uses: mymindstorm/setup-emsdk@v14
         with:
           version: latest
-      - name: Prepare Binaryen merger for both import-order regression cases
+      - name: Prepare Binaryen merger and optimizer for runtime-link regression cases
         run: bash tools/ensure-wasm-merge.sh
       - run: python -m pip install wasmtime
       - run: PERLIN_CLANG="$(em-config LLVM_ROOT)/clang" python -m unittest discover -s tests -p 'test_*.py' -v
@@ -51,7 +51,7 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
-      - name: Prepare Binaryen merger
+      - name: Prepare Binaryen merger and optimizer
         run: bash tools/ensure-wasm-merge.sh
       - name: Build core WebAssembly against the actual upstream SDK
         shell: bash
@@ -84,4 +84,17 @@ jobs:
             build/wasm${{ matrix.bits }}/hello/_build/checked-core.wasm
             build/wasm${{ matrix.bits }}/hello/_build/abi-report.json
             build/wasm${{ matrix.bits }}/hello/_build/upstream-reference-wasm${{ matrix.bits }}.wasm
-            build/wasm${{ matrix.bits }}/hello/_build/dotnet-artifacts/**/Hello.core.wasm
+            build/wasm${{ matrix.bits }}/hello/_build/netwasm-inputs.txt
+            build/wasm${{ matrix.bits }}/hello/_build/fresh-local-wasm.txt
+            build/wasm${{ matrix.bits }}/hello/_build/runtime-candidates.json
+            build/wasm${{ matrix.bits }}/hello/_build/runtime-link-plan.json
+            build/wasm${{ matrix.bits }}/hello/_build/runtime-abi.json
+            build/wasm${{ matrix.bits }}/hello/_build/raw-runtime.wasm
+            build/wasm${{ matrix.bits }}/hello/_build/runtime-merged.wasm
+            build/wasm${{ matrix.bits }}/hello/_build/runtime-reactor.wasm
+            build/wasm${{ matrix.bits }}/hello/_build/managed-link-input.wasm
+            build/wasm${{ matrix.bits }}/hello/_build/runtime-link-input.wasm
+            build/wasm${{ matrix.bits }}/hello/_build/dotnet-artifacts/**/*.wasm
+            build/wasm${{ matrix.bits }}/hello/_build/dotnet-artifacts/**/*runtime-layout*.json
+            build/wasm${{ matrix.bits }}/hello/_build/dotnet-artifacts/**/*interop*.json
+            build/wasm${{ matrix.bits }}/hello/_build/publish/**/*.wasm

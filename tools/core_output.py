@@ -1,10 +1,10 @@
-"""Extract the compiler's fresh core artifact, not its component packaging.
+"""Request NetWasm raw output and identify the fresh managed core artifact.
 
-NetWasm 0.15.1 can emit the linked core successfully and then reject the
+NetWasm 0.15.1 can emit the managed core successfully and then reject the
 packaging operation (NW1009 for its terminal diagnostic import, or NW1010
 for the unsupported memory64 component encoder). Only those two exact
 post-emission diagnostics are recoverable. The final module still goes
-through physical ABI verification and CI execution.
+through runtime linking, physical ABI verification and CI execution.
 """
 import re
 import shutil
@@ -87,11 +87,13 @@ def publish_core(dotnet, project, work, bits, cwd):
         return (st.st_mtime_ns, st.st_ctime_ns, st.st_size)
     def local_outputs():
         return {p.resolve(): stamp(p) for d in ('bin','obj')
-                for p in (project.parent/d).rglob('*.core.wasm') if p.is_file()}
+                for p in (project.parent/d).rglob('*.wasm') if p.is_file()}
+    (work/'netwasm-inputs.txt').unlink(missing_ok=True)
     before = local_outputs()
     command = [str(dotnet), 'publish', str(project), '-c', 'Release',
                '--artifacts-path', str(artifacts),
                f'-p:NetWasmTarget=wasm{bits}', f'-p:PerlinGeneratedDir={work}',
+               '-p:NetWasmRawWasm=true',
                '-p:NetWasmMissingApiAsError=true', '-p:NetWasmCompiledUnits=false']
     print('+', ' '.join(command), flush=True)
     lines = []
@@ -107,6 +109,7 @@ def publish_core(dotnet, project, work, bits, cwd):
                     print(line, end='', flush=True)
             status = proc.wait()
     fresh = {p for p,st in local_outputs().items() if before.get(p) != st}
+    (work/'fresh-local-wasm.txt').write_text(''.join(str(p)+'\n' for p in sorted(fresh)),encoding='utf-8')
     raw, recovered = select_emitted_core(''.join(lines), status, bits, artifacts, published, cwd, fresh)
     if recovered:
         print('NetWasm AOT emitted core; taking over final Perlin packaging after '+', '.join(recovered), flush=True)

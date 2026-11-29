@@ -50,6 +50,7 @@ class CoreOutputTests(unittest.TestCase):
             for bits,diagnostic,code in ((32,NW1009,'NW1009'),(64,NW1010,'NW1010')):
                 dotnet=root/'fake-dotnet';dotnet.write_text('#!/usr/bin/env python3\n'
                     'import sys,pathlib\n'
+                    'assert "-p:NetWasmRawWasm=true" in sys.argv\n'
                     'a=pathlib.Path(sys.argv[sys.argv.index("--artifacts-path")+1]);p=a/"Hello.core.wasm"\n'
                     'p.write_bytes('+repr(tiny_guest(bits))+')\n'
                     'print("NetWasm: Managed compilation completed. (0.6s elapsed)")\n'

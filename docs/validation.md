@@ -1,36 +1,38 @@
-# Validation: core packaging revision
+# Validation: NetWasm raw runtime integration
 
-## What the reported CI logs establish
+## What the supplied GitHub Actions logs establish
 
-At upstream revision `a7f7bfb16655379d6e9a5b8a7134c60c684cb785`, both native bridges compiled and the genuine NetWasm 0.15.1 AOT stage wrote `Hello.core.wasm`. The wasm32 SDK then failed with NW1009 for `netwasm.host.v1#report_terminal_exception_v2`; wasm64 failed with NW1010 for the unavailable memory64 component encoder. These were post-AOT packaging failures, not failures to compile C# or emit memory64.
+At upstream revision `a7f7bfb16655379d6e9a5b8a7134c60c684cb785`, the C++ reference, C native objects and archive all built, and Roslyn/NetWasm 0.15.1 emitted `Hello.core.wasm` for both widths. The prior package recovery reached the import validator, then stopped on `netwasm.runtime.v1.initialize`. Its physical signature is `(i32,i32,i32)->()` for wasm32 and `(i64,i32,i32)->()` for wasm64. This is evidence of a missing real managed-runtime link, not a reason to implement a fake initialize function or weaken the host-import allowlist.
 
-## New local regressions
+## Local results for this revision
 
 | Check | Local result |
 |---|---|
-| NW1009 and NW1010 exact diagnostic recognition, fresh core selection | Passed |
-| Subprocess packager recovery for both targets (synthetic compiler process) | Passed |
-| Unrelated errors, missing output, stale output, unexpected exit status | Rejected |
-| Index-preserving diagnostic localization, both memory widths | Passed |
-| Minimal patched wasm32 and memory64 runtime: Perlin host call and terminal trap | Passed in Node 22 (memory64 enabled for the tiny module) |
-| Native bridge + terminal diagnostic localization, both widths | Passed, fixture |
-| Full wasm32 bridge lifecycle, tick, key, chat, command, allocation | Passed, fixture in Node |
-| Split high/low subscription ABI and wrong-width rejection | Passed, fixture |
-| Unknown import rejected | Passed |
-| Reporter-first Binaryen merger path | Not run locally (wasm-merge unavailable); required in CI |
-| Real C# compilation and final plugin execution after this revision | Not run locally |
-| Full memory64 bridge runtime / actual Perlin client | Not run locally |
+| Prior NW1009/NW1010 diagnostic and fresh managed-core selection | Passed with synthetic subprocess |
+| `NetWasmRawWasm=true` passed to the compiler process | Passed with synthetic subprocess |
+| Runtime candidate selection, duplicate copies, wrong-width and missing runtime rejection | Passed with two-module fixtures, both widths |
+| Bidirectional native/runtime and managed symbol mapping | Passed with fixtures, both widths |
+| Single memory ownership and compatible external memory limits | Passed with fixtures, both widths |
+| Separate memory definitions and incompatible memory limits rejected | Passed with fixtures |
+| Reactor wrapper preserves start, native constructor and managed initializer | Passed in Node for wasm32 and wasm64 fixtures |
+| Terminal hook localization and trap behavior | Passed in Node fixtures |
+| Native C bridge, subscription ABI, wasm32 event and host-call smoke | Passed with upstream-shaped fixtures |
+| Binaryen reporter-first link | Skipped locally: merger unavailable |
+| Binaryen two-core runtime link and actual callback/memory/startup smoke | Skipped locally: merger/optimizer unavailable |
+| Actual NetWasm runtime materialization, link and Wasmtime execution | Not verified locally |
+| Perlin game integration | Not verified |
 
-`python -m unittest discover -s tests -p 'test_*.py' -v`: 8 test methods, 7 passed and 1 skipped locally. Tests include subcases for both widths. The synthetic compiler process does not compile C#; it reproduces the observed packaging boundary. The other local binaries are explicitly C fixtures, not production plugins. Local tools: Clang/LLD 17 and Node 22; no .NET SDK, NetWasm, Binaryen merger, Wasmtime or live upstream checkout was available.
+`python -m unittest discover -s tests -p 'test_*.py' -v`: **12 test methods; 10 passed, 2 skipped**. The two-module and subprocess fixtures are not compiled C# or NetWasm runtime modules. Local tooling: Python, Clang/LLD 17, Node 22. The environment cannot resolve NuGet/GitHub downloads and does not have the .NET SDK, NetWasm packages, Binaryen merger/optimizer or Wasmtime installed.
 
-CI now runs the regression suite with current Binaryen and Wasmtime, builds real C# against the pinned upstream SDK, and runs the actual compiled guest through the mock Perlin host on both widths. The ABI verifier must still pass before the smoke test or release artifact. Failure artifacts retain original compiler output and binary signatures. No successful CI run for this new revision or real in-game load is claimed.
+## CI qualification
 
-## References
+The workflow requires Binaryen and Wasmtime, checks out the real pinned upstream SDK, compiles the actual C# sample with the raw-mode property, resolves the matching runtime, links and checks all physical imports, memory and public ABI, then executes the resulting module. The previous packaging-recovery branch remains guarded by exact diagnostic matching and actual runtime availability. CI uploads a plugin only after all those checks succeed. A failed matrix preserves raw artifact binaries, runtime layout/interop JSON, candidate signatures, linker plans and logs. The pinned SDK's exact runtime exports and materialization path are not verified locally; the next actual CI run must establish that the integration works, including runtime startup and any additional host capabilities required by reachable managed code. No new green CI result is claimed.
 
-- Upstream C SDK: https://github.com/theperlinproject/perlin-api
-- NetWasm target widths and output formats: https://github.com/zion-sati/NetWasm/blob/main/docs/targets-and-outputs.md
-- NetWasm project kinds and configuration: https://github.com/zion-sati/NetWasm/blob/main/docs/project-kinds.md
-- NetWasm diagnostics: https://github.com/zion-sati/NetWasm/blob/main/docs/diagnostics.md
+## Sources
+
+- Perlin C SDK: https://github.com/theperlinproject/perlin-api
+- NetWasm target widths, raw output and application-specific runtime layout: https://github.com/zion-sati/NetWasm/blob/main/docs/targets-and-outputs.md
+- NetWasm configuration and `NetWasmRawWasm`: https://github.com/zion-sati/NetWasm/blob/main/docs/configuration.md
+- SDK raw-output item contract: https://socket.dev/nuget/package/netwasm.sdk
 - Pinned compiler: https://www.nuget.org/packages/NetWasm.Sdk/0.15.1
-- Binaryen wasm-merge: https://github.com/WebAssembly/binaryen#wasm-merge
-- Binaryen CI fallback release: https://github.com/WebAssembly/binaryen/releases/tag/version_133
+- Binaryen module merging and unused-module-element removal: https://github.com/WebAssembly/binaryen
